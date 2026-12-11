@@ -37,23 +37,41 @@ jobs:
         # 如果空间还是不够用，可以把以下开启，清理出更多空间
         # remove-android: 'true'
         # remove-codeql: 'true'
-        build-mount-path: '/var/lib/docker/'
-
-    - name: Restart docker
-      run: sudo service docker restart
-
-    - name: Free up disk space complete
-      run: |
-        echo "Free up disk space complete"
-        echo "=============================================================================="
-        df -hT
-        echo "=============================================================================="
+        build-mount-path: '/mnt/container-storage'
+        build-mount-path-ownership: 'root:root'
 
     - name: Checkout Code
       uses: actions/checkout@v5
 
-    - name: Docker Setup Buildx
-      uses: docker/setup-buildx-action@v4
+    - name: Mount and verify Docker and containerd storage
+      shell: bash
+      run: |
+        storage=/mnt/container-storage
+        sudo mountpoint -q "$storage"
+
+        sudo systemctl stop docker.socket docker.service
+        sudo systemctl stop containerd.service
+
+        # Bind each data root to a separate directory on the expanded volume.
+        sudo install -d -m 0700 "$storage/docker" "$storage/containerd"
+        sudo mkdir -p /var/lib/docker /var/lib/containerd
+        sudo mount --bind "$storage/docker" /var/lib/docker
+        sudo mount --bind "$storage/containerd" /var/lib/containerd
+
+        sudo systemctl start containerd.service
+        sudo systemctl start docker.service
+
+        sudo df -hT / /var/lib/docker /var/lib/containerd
+        docker_root=$(docker info --format '{{.DockerRootDir}}')
+        containerd_root=$(sudo containerd config dump | python3 -c 'import sys, tomllib; print(tomllib.loads(sys.stdin.read())["root"])')
+        expanded_device=$(stat -c '%d' "$storage")
+        for data_root in "$docker_root" "$containerd_root"; do
+          if [[ -z "$data_root" ]] || ! device=$(sudo stat -Lc '%d' "$data_root") ||
+             [[ "$device" != "$expanded_device" ]]; then
+            echo "::error::Data root '$data_root' is not on $storage"
+            exit 1
+          fi
+        done
 
     - name: Build and push image Aliyun
       run: |
