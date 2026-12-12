@@ -1,1 +1,2 @@
 lmsysorg/sglang:qwen4
+--platform=linux/amd64
